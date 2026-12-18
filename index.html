@@ -59,7 +59,10 @@ if(h){
        <p class="got hide" id="got" title="Toque para revelar">${esc(o.r)}</p>
        <p class="hint" id="tip">Toque no nome para revelar. Não mostre para ninguém! 🤫</p></section>`
     :`<section class="card reveal"><h2>Link inválido</h2><p class="hint">Peça um novo link para quem organizou o sorteio.</p></section>`;
-  const g=$('got');if(g)g.onclick=()=>{g.classList.toggle('hide');$('tip').textContent=g.classList.contains('hide')?'Toque no nome para revelar.':'Toque de novo para esconder.'};
+  const g=$('got');if(g)g.onclick=()=>{g.classList.toggle('hide');$('tip').textContent=g.classList.contains('hide')?'Toque no nome para revelar.':'Toque de novo para esconder.';
+    // avisa o organizador que esta pessoa já viu (só o nome dela, nunca quem tirou)
+    if(o.k){const f='visto.'+o.k+'.'+o.g;let done=false;try{done=localStorage.getItem(f)}catch(e){}
+      if(!done)fetch('https://ntfy.sh/'+o.k,{method:'POST',body:JSON.stringify({g:o.g})}).then(r=>{if(r.ok)try{localStorage.setItem(f,'1')}catch(e){}}).catch(()=>{})}};
 } else {
 
 /* ---------- tela do organizador ---------- */
@@ -82,11 +85,13 @@ $('app').innerHTML=`
   <section class="card" id="resCard" hidden>
     <h2>Envie o link de cada um</h2>
     <p class="hint">Cada pessoa recebe um link só dela, que mostra apenas quem ela tirou. O resultado não aparece aqui, então nem você fica sabendo.</p>
+    <p id="count" style="margin:14px 0 0;font-weight:600;font-size:18px"></p>
+    <p class="hint" style="font-size:14px">✅ já viu · ⏳ ainda não viu. Atualiza sozinho com esta página aberta.</p>
     <ul id="links"></ul>
     <div class="f" style="margin-top:14px"><button class="ghost" id="redo">Sortear de novo</button></div>
   </section>`;
 
-let S={p:[],r:[],L:null,sent:{}};
+let S={p:[],r:[],L:null,sent:{},seen:{},k:null};
 try{const s=JSON.parse(localStorage.getItem('amigodoce.v2')||'null');if(s)S=Object.assign(S,s)}catch(e){}
 const save=()=>{try{localStorage.setItem('amigodoce.v2',JSON.stringify(S))}catch(e){}};
 const msg=t=>$('msg').textContent=t;
@@ -97,8 +102,9 @@ function render(){
   $('ra').innerHTML=opts;$('rb').innerHTML=opts;if(S.p.length>1)$('rb').selectedIndex=1;
   $('rules').innerHTML=S.r.length?S.r.map(([a,b],i)=>`<li><span><b>${esc(a)}</b> não tira <b>${esc(b)}</b></span><button class="x" data-r="${i}" aria-label="Excluir regra">✕</button></li>`).join(''):'<li class="empty">Nenhuma regra.</li>';
   $('resCard').hidden=!S.L;
+  if(S.L){const v=S.p.filter(n=>S.seen[n]).length;$('count').textContent=v===S.p.length?`🎉 Todos os ${v} já viram quem tiraram!`:`${v} de ${S.p.length} já viram quem tiraram`}
   if(S.L)$('links').innerHTML=S.p.map((n,i)=>{const url=S.L[n];const txt=`🍬 Oi, ${n}! Seu link do Amigo Doce (é só seu, não compartilhe): ${url}`;
-    return `<li class="${S.sent[n]?'sent':''}"><span>${esc(n)}${S.sent[n]?' ✓':''}</span><button data-c="${i}">Copiar link</button><a class="btn wa" data-w="${i}" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(txt)}">WhatsApp</a></li>`}).join('');
+    return `<li><span>${S.seen[n]?'✅':'⏳'} ${esc(n)}${S.sent[n]?' <small class="hint">(link enviado)</small>':''}</span><button data-c="${i}">Copiar link</button><a class="btn wa" data-w="${i}" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(txt)}">WhatsApp</a></li>`}).join('');
 }
 function changed(){if(S.L){S.L=null;S.sent={};msg('A lista mudou. Sorteie de novo.')}else msg('');save();render()}
 
@@ -118,8 +124,9 @@ function draw(){
   for(let t=0;t<20000;t++){
     const q=[...S.p];for(let i=q.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[q[i],q[j]]=[q[j],q[i]]}
     if(S.p.every((n,i)=>!bad(n,q[i]))){
-      const base=location.href.split('#')[0];S.L={};S.sent={};
-      S.p.forEach((n,i)=>S.L[n]=base+'#'+enc({g:n,r:q[i],t:Date.now()%1000}));
+      const base=location.href.split('#')[0];S.L={};S.sent={};S.seen={};
+      S.k='amigodoce-'+Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(36).padStart(2,'0')).join('');
+      S.p.forEach((n,i)=>S.L[n]=base+'#'+enc({g:n,r:q[i],k:S.k}));
       msg('');save();render();$('resCard').scrollIntoView({behavior:'smooth'});return}
   }
   msg('Não dá para sortear com essas regras. Remova alguma.');
@@ -133,6 +140,14 @@ $('links').onclick=async e=>{
   if(c){e.preventDefault();try{await navigator.clipboard.writeText(S.L[n]);c.textContent='Copiado ✓'}catch(err){prompt('Copie o link:',S.L[n])}}
   S.sent[n]=1;save();setTimeout(render,900);
 };
+// confirmação: busca quem já abriu o link
+async function poll(){
+  if(!S.L||!S.k)return;
+  try{const r=await fetch('https://ntfy.sh/'+S.k+'/json?poll=1&since=all');const t=await r.text();let ch=false;
+    t.split('\n').forEach(l=>{try{const m=JSON.parse(l);if(m.event!=='message')return;const n=JSON.parse(m.message).g;if(S.p.includes(n)&&!S.seen[n]){S.seen[n]=1;ch=true}}catch(e){}});
+    if(ch){save();render()}}catch(e){}
+}
+poll();setInterval(poll,15000);
 render();
 }
 }
